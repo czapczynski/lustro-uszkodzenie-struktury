@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>Lustro / Uszkodzenie struktury</title>
+<style>
+body{margin:0;background:#fff;padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
+button,input{min-height:36px}
+</style>
+</head>
+<body>
+<div id="raw-mirror">
+<style>
+#raw-mirror{background:#fff;color:#000;font:12px monospace;max-width:1000px;margin:auto;padding:12px}
+#raw-mirror *{box-sizing:border-box}
+#raw-mirror header{display:flex;justify-content:space-between;gap:10px;border-bottom:2px solid #000;padding:8px 0;letter-spacing:.08em}
+#raw-mirror canvas{display:block;width:100%;height:460px;background:#fff;cursor:crosshair;touch-action:none;image-rendering:pixelated}
+#raw-mirror .controls{border-top:2px solid #000;padding-top:12px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+#raw-mirror button{background:#fff;color:#000;border:1px solid #000;padding:9px 12px;font:inherit;cursor:pointer}
+#raw-mirror button:hover{background:#000;color:#fff}
+#raw-mirror #rm-save{background:#000;color:#fff;font-weight:bold}
+#raw-mirror #rm-save:hover{background:#fff;color:#000}
+#raw-mirror button:focus-visible,#raw-mirror input:focus-visible{outline:2px solid #666;outline-offset:3px}
+#raw-mirror input{accent-color:#000;width:130px}
+#raw-mirror .foot{margin-top:12px;line-height:1.6}
+#raw-mirror .code-head{display:flex;justify-content:space-between;gap:10px;border-top:2px solid #000;margin-top:16px;padding-top:10px;letter-spacing:.08em}
+#raw-mirror .code-controls{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0;align-items:center}
+#raw-mirror textarea{width:100%;height:220px;background:#fff;color:#000;border:1px solid #000;padding:10px;font:11px/1.55 monospace;resize:vertical}
+#raw-mirror textarea:focus-visible{outline:2px solid #666;outline-offset:3px}
+@media(max-width:500px){#raw-mirror canvas{height:360px}#raw-mirror header{font-size:10px}}
+</style>
+<header><span>LUSTRO / USZKODZENIE STRUKTURY</span><span id="rm-counter">0000</span></header>
+<canvas id="rm-canvas" aria-label="Czarno-biała interaktywna kompozycja glitch. Dotknij, aby wprowadzić znak, dźwięk i zakłócenie."></canvas>
+<div class="controls">
+<button id="rm-new" type="button">+ ZNAK</button>
+<button id="rm-mute" type="button">DŹWIĘK ON</button>
+<button id="rm-reset" type="button">WYCZYŚĆ</button>
+<label>DESTRUKCJA <input id="rm-power" type="range" min="0" max="100" value="65"></label>
+<span id="rm-value">65%</span>
+</div>
+<div class="foot" id="rm-status" aria-live="polite">DOTKNIJ / ZAKŁÓĆ / SŁUCHAJ</div>
+<div class="code-head"><span>SONIC PI / AKTYWNY EDYTOR KODU</span><span id="rm-code-count">0 ZDARZEŃ</span></div>
+<div class="code-controls">
+<button id="rm-save" type="button">ZAPISZ USTAWIENIA</button>
+<button id="rm-run" type="button">▶ RUN</button>
+<button id="rm-copy" type="button">KOPIUJ KOD</button>
+<button id="rm-download" type="button">POBIERZ .RB</button>
+<span id="rm-dirty">KOD Z KLIKNIĘĆ</span>
+</div>
+<textarea id="rm-code" spellcheck="false" aria-label="Aktywny edytor kodu Sonic Pi. Zmień wartości, kliknij ZAPISZ USTAWIENIA, potem klikaj płótno, aby grać z nowymi ustawieniami."></textarea>
+<div class="foot">EDYTUJ WARTOŚCI W KODZIE (amp / release / cutoff / attack / use_synth / echo / reverb / bpm) → ZAPISZ USTAWIENIA → KLIKNIJ PŁÓTNO = NOWE DŹWIĘKI Z NOWYMI USTAWIENIAMI</div>
+<div class="foot">GÓRA = WYSOKO / DÓŁ = NISKO / LEWO–PRAWO = PANORAMA / CZAS MIĘDZY KLIKNIĘCIAMI = SLEEP / WYCZYŚĆ = POWRÓT DO USTAWIEŃ Z SUWAKA DESTRUKCJI</div>
+<script>
+(()=>{
+const root=document.getElementById('raw-mirror');
+const canvas=root.querySelector('#rm-canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+const buffer=document.createElement('canvas'),bctx=buffer.getContext('2d',{willReadFrequently:true});
+const power=root.querySelector('#rm-power'),value=root.querySelector('#rm-value');
+const counter=root.querySelector('#rm-counter'),status=root.querySelector('#rm-status');
+const codeEl=root.querySelector('#rm-code'),dirtyEl=root.querySelector('#rm-dirty');
+const glyphs=['><','∅','//','⊗','○','≠','∿','[]'];
+const lines=['RYBY / FRUWAJĄ','ŚPIEWAJĄ / W ODBICIACH','LUSTRO / NIEBO','OCEAN / NIE ISTNIEJE','ODBITO / USZKODZONO','GŁOS / BEZ ŹRÓDŁA'];
+const synths=['sine','tri','pluck','prophet','pretty_bell','hollow','blade','piano'];
+const noteNames=['C','Cs','D','Ds','E','F','Fs','G','Gs','A','As','B'];
+function noteName(midi){return noteNames[midi%12]+(Math.floor(midi/12)-1);}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+// Wysokość dźwięku z pozycji kliknięcia: dół płótna nisko, góra wysoko.
+// Rozpiętość trzy oktawy: 82,4 Hz (E2) na dole do 659,3 Hz (E5) na górze,
+// płynnie, wykładniczo — równe odległości na ekranie to równe interwały.
+function pitchAt(y){
+ const t=1-Math.max(0,Math.min(1,y/H));
+ return 82.41*Math.pow(2,3*t);
+}
+let W=800,H=460,dpr=1,marks=[],operations=[],events=0,muted=false,audio=null,level=.65;
+let master=null,echoIn=null,echoFeedback=null,echo2Feedback=null;
+let echoDelay1=null,echoDelay2=null,echoWet1=null,echoWet2=null,echoDamp1=null,echoDamp2=null;
+let phrase=0,animation=0;
+let sonicEvents=[],lastSonicTime=0,replaying=false,activeOscs=[];
+// --- Aktywny edytor: ustawienia dźwięku żyją w kodzie ---
+// Dopóki nie zapiszesz edycji, amp/release/cutoff/synth biorą się
+// z suwaka destrukcji i znaku. Po kliknięciu ZAPISZ USTAWIENIA
+// wartości z kodu rządzą każdym kolejnym kliknięciem na płótnie.
+const defaultSettings={amp:.64,release:4.76,cutoff:96,attack:.4,synth:'sine',bpm:60,reverbRoom:.85,reverbMix:.45,echoPhase:.375,echoDecay:6,echoMix:.4};
+let settings=Object.assign({},defaultSettings);
+let settingsLocked=false,codeDirty=false,codeManual=false,lastSynthInCode='';
+function effectiveSettings(index){
+ if(settingsLocked)return Object.assign({},settings);
+ return Object.assign({},settings,{
+  amp:+(0.35+level*0.45).toFixed(2),
+  release:+(3.2+level*2.4).toFixed(2),
+  cutoff:Math.round(60+level*55),
+  attack:.4,
+  synth:synths[index%synths.length]
+ });
+}
+function cutoffHz(cutoff){return clamp(800+(cutoff-60)/55*2200,200,6500);}
+function synthType(name){
+ return {sine:'sine',tri:'triangle',pluck:'triangle',prophet:'sawtooth',
+  pretty_bell:'sine',hollow:'sine',blade:'sawtooth',piano:'triangle'}[name]||'triangle';
+}
+function setDirtyLabel(text){dirtyEl.textContent=text;}
+
+function resize(){
+ const r=canvas.getBoundingClientRect();
+ W=Math.max(1,Math.round(r.width));H=Math.max(1,Math.round(r.height));
+ dpr=Math.min(devicePixelRatio||1,2);
+ canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+ buffer.width=W;buffer.height=H;
+}
+window.addEventListener('resize',resize);resize();
+
+function initAudio(){
+ const AC=window.AudioContext||window.webkitAudioContext;
+ if(!audio&&AC){
+  audio=new AC();
+  // Wspólna przestrzeń: kompresor na wyjściu, żeby długie wybrzmienia
+  // nakładające się na siebie nie przesterowywały dźwięku.
+  const comp=audio.createDynamicsCompressor();
+  comp.threshold.value=-18;comp.knee.value=24;comp.ratio.value=6;
+  comp.attack.value=.01;comp.release.value=.4;
+  comp.connect(audio.destination);
+  master=audio.createGain();master.gain.value=.9;
+  master.connect(comp);
+  // Delay + echo: dwa sprzężone odbicia o różnych czasach.
+  // Każde kolejne odbicie jest ciemniejsze (filtr w pętli), jak w dużej sali.
+  echoIn=audio.createGain();echoIn.gain.value=1;
+  echoDelay1=audio.createDelay(2);
+  echoDamp1=audio.createBiquadFilter();
+  echoDamp1.type='lowpass';
+  echoFeedback=audio.createGain();
+  echoWet1=audio.createGain();
+  echoIn.connect(echoDelay1);echoDelay1.connect(echoDamp1);
+  echoDamp1.connect(echoFeedback);echoFeedback.connect(echoDelay1);
+  echoDamp1.connect(echoWet1);echoWet1.connect(master);
+  echoDelay2=audio.createDelay(3);
+  echoDamp2=audio.createBiquadFilter();
+  echoDamp2.type='lowpass';
+  echo2Feedback=audio.createGain();
+  echoWet2=audio.createGain();
+  echoIn.connect(echoDelay2);echoDelay2.connect(echoDamp2);
+  echoDamp2.connect(echo2Feedback);echo2Feedback.connect(echoDelay2);
+  echoDamp2.connect(echoWet2);echoWet2.connect(master);
+  applyFx();
+ }
+ if(audio&&audio.state==='suspended')audio.resume();
+}
+// Echo i reverb z kodu: phase/decay/mix oraz room/mix przeliczone
+// na czasy opóźnień, sprzężenie zwrotne i głośność odbić.
+function applyFx(){
+ if(!audio)return;
+ const t=audio.currentTime;
+ const phaseSec=clamp(settings.echoPhase*60/Math.max(20,settings.bpm),.05,1.5);
+ echoDelay1.delayTime.setTargetAtTime(phaseSec,t,.05);
+ echoDelay2.delayTime.setTargetAtTime(clamp(phaseSec*2.15,.1,2.8),t,.05);
+ echoFeedback.gain.setTargetAtTime(clamp(.18+settings.echoDecay*.035+settings.reverbRoom*.14,0,.88),t,.1);
+ echo2Feedback.gain.setTargetAtTime(clamp(.12+settings.echoDecay*.025+settings.reverbRoom*.1,0,.8),t,.1);
+ echoWet1.gain.setTargetAtTime(clamp(settings.echoMix*(.8+settings.reverbMix*.7),0,1.2),t,.1);
+ echoWet2.gain.setTargetAtTime(clamp(settings.echoMix*(.45+settings.reverbMix*.5),0,1),t,.1);
+ echoDamp1.frequency.setTargetAtTime(clamp(1400+settings.reverbRoom*1600,400,6000),t,.1);
+ echoDamp2.frequency.setTargetAtTime(clamp(900+settings.reverbRoom*900,300,4000),t,.1);
+}
+// Jeden długi ton: narastanie z attack, jasność z cutoff,
+// długie wybrzmienie z release — nic nie ucina dźwięku.
+function voice(freq,start,dur,peak,type,pan,attack,cutoff){
+ pan=pan||0;
+ const osc=audio.createOscillator(),gain=audio.createGain();
+ const filter=audio.createBiquadFilter();
+ const atk=clamp(Math.min(attack==null?.4:attack,dur*.6),.005,2.5);
+ const bright=cutoffHz(cutoff==null?96:cutoff);
+ osc.type=type;
+ osc.frequency.setValueAtTime(freq,start);
+ // Powolny dryf wysokości — ton żyje, nie stoi w miejscu.
+ osc.frequency.exponentialRampToValueAtTime(freq*(1+(Math.random()-.5)*.02),start+dur);
+ osc.detune.setValueAtTime((Math.random()-.5)*14,start);
+ filter.type='lowpass';filter.Q.value=.6;
+ filter.frequency.setValueAtTime(bright,start);
+ filter.frequency.exponentialRampToValueAtTime(Math.max(240,bright*.25),start+dur);
+ gain.gain.setValueAtTime(.0001,start);
+ gain.gain.exponentialRampToValueAtTime(Math.max(peak,.0002),start+atk);
+ gain.gain.setTargetAtTime(peak*.55,start+atk,dur*.22);
+ gain.gain.setTargetAtTime(.0001,start+dur*.55,dur*.16);
+ osc.connect(filter);filter.connect(gain);
+ if(audio.createStereoPanner){const panner=audio.createStereoPanner();panner.pan.value=clamp(pan,-1,1);gain.connect(panner);panner.connect(master);panner.connect(echoIn);}
+ else{gain.connect(master);gain.connect(echoIn);}
+ osc.start(start);osc.stop(start+dur+1.2);
+ activeOscs.push(osc);
+ osc.onended=()=>{activeOscs=activeOscs.filter(o=>o!==osc);};
+}
+let lastFreq=0;
+function sound(eff,y){
+ lastFreq=pitchAt(y);
+ if(muted)return;
+ initAudio();if(!audio)return;
+ if(settingsLocked)applyFx();
+ else{
+  // Bez zapisanej edycji poziom destrukcji wydłuża echo.
+  echoFeedback.gain.setTargetAtTime(.34+level*.3,audio.currentTime,.1);
+  echo2Feedback.gain.setTargetAtTime(.2+level*.26,audio.currentTime,.1);
+ }
+ const now=audio.currentTime+.02;
+ const base=lastFreq;
+ // Fraza, nie pojedynczy dźwięk: kilka tonów wchodzących po sobie,
+ // każdy wybrzmiewa według release i nakłada się na następne.
+ const steps=[0,7,12,10,15,19];
+ const gaps=[0,.24,.52,.86,1.28,1.76];
+ const count=4+Math.floor(Math.random()*3);
+ const peakBase=.115*clamp(eff.amp,0,2);
+ for(let n=0;n<count;n++){
+  const start=now+gaps[n]*(0.9+Math.random()*.25);
+  const freq=base*Math.pow(2,steps[n]/12);
+  const dur=clamp(eff.release,.15,14)*(1-n*.05)*(.92+Math.random()*.16);
+  const peak=peakBase/(1+n*.35);
+  const type=settingsLocked?synthType(eff.synth):(n%3===2?'sine':'triangle');
+  voice(freq,start,dur,peak,type,eff.pan,eff.attack,eff.cutoff);
+  voice(freq*2,start+.03,dur*.8,peak*.32,'sine',eff.pan,eff.attack,eff.cutoff);
+  if(n===0)voice(freq/2,start,dur*1.15,peak*.7,'sine',eff.pan,eff.attack,eff.cutoff);
+  if(eff.cutoff>=100&&n%2===1)voice(freq*1.005,start+.05,dur*.6,peak*.16,'sawtooth',eff.pan,eff.attack,eff.cutoff);
+ }
+}
+
+// --- Sonic Pi: kliknięcie zapisuje kod, edycja kodu zmienia dźwięk ---
+// Wysokość nuty z pozycji pionowej (jak dźwięk), panorama z poziomej,
+// synth/amp/release/cutoff/attack z aktywnych ustawień,
+// sleep z czasu między kliknięciami. Bufor rośnie z każdym kliknięciem.
+function playLine(ev){
+ return '    play :'+noteName(ev.midi)+', amp: '+ev.amp+', pan: '+ev.pan+
+  ', attack: '+ev.attack+', release: '+ev.release+', cutoff: '+ev.cutoff;
+}
+function recordSonic(x,y,index,eff){
+ const now=performance.now();
+ const gap=lastSonicTime?Math.min(4,Math.max(.25,(now-lastSonicTime)/1000)):0;
+ lastSonicTime=now;
+ const midi=Math.round(69+12*Math.log2(pitchAt(y)/440));
+ const ev={
+  midi:midi,pan:eff.pan,amp:eff.amp,attack:eff.attack,
+  release:eff.release,cutoff:eff.cutoff,synth:eff.synth,
+  sleep:+gap.toFixed(2),x:Math.round(x),y:Math.round(y),glyph:glyphs[index]
+ };
+ sonicEvents.push(ev);
+ updateCodeAfterEvent(ev);
+}
+function updateCodeCount(){
+ root.querySelector('#rm-code-count').textContent=sonicEvents.length+' ZDARZEŃ';
+}
+function updateCodeAfterEvent(ev){
+ updateCodeCount();
+ // Kod ręcznie edytowany: dopisujemy nową nutę do istniejącego tekstu,
+ // żeby nie kasować zmian użytkownika. Bez edycji: generujemy całość.
+ if(!codeManual&&!codeDirty){renderCode();return;}
+ const text=codeEl.value;
+ if(!/^\s*play\s/m.test(text)){renderCode();codeManual=false;codeDirty=false;setDirtyLabel('ZAPISANO');return;}
+ const added=[];
+ if(sonicEvents.length>1)added.push('    sleep '+ev.sleep);
+ added.push('    # '+String(sonicEvents.length).padStart(4,'0')+' '+ev.glyph+' x='+ev.x+' y='+ev.y);
+ if(ev.synth!==lastSynthInCode)added.push('    use_synth :'+ev.synth);
+ added.push(playLine(ev));
+ lastSynthInCode=ev.synth;
+ const block=added.join('\n');
+ const closing=/\n[ \t]*end[ \t]*\n[ \t]*end[ \t]*$/;
+ codeEl.value=closing.test(text)?text.replace(closing,'\n'+block+'\n  end\nend'):text.replace(/\s*$/,'')+'\n'+block+'\n';
+ codeEl.scrollTop=codeEl.scrollHeight;
+}
+function renderCode(){
+ updateCodeCount();
+ const head=['# LUSTRO / USZKODZENIE STRUKTURY',
+  '# AKTYWNY EDYTOR: zmień wartości, kliknij ZAPISZ USTAWIENIA,',
+  '# potem klikaj płótno — nowe dźwięki zagrają z nowymi ustawieniami',
+  '# góra = wysoko, dół = nisko, lewo/prawo = panorama','',
+  'use_bpm '+settings.bpm,''];
+ if(!sonicEvents.length){
+  // Nuta startowa: wartości są w edytorze od razu, można je zmienić
+  // i zapisać przed pierwszym kliknięciem płótna.
+  lastSynthInCode=settings.synth;
+  codeEl.value=head.concat([
+   'with_fx :reverb, room: '+settings.reverbRoom+', mix: '+settings.reverbMix+' do',
+   '  with_fx :echo, phase: '+settings.echoPhase+', decay: '+settings.echoDecay+', mix: '+settings.echoMix+' do',
+   '    # nuta startowa — zmień wartości, ZAPISZ USTAWIENIA, klikaj płótno',
+   '    use_synth :'+settings.synth,
+   '    play :E4, amp: '+settings.amp+', pan: 0, attack: '+settings.attack+', release: '+settings.release+', cutoff: '+settings.cutoff,
+   '  end','end','','# każde kliknięcie płótna dopisze tu kolejną nutę'
+  ]).join('\n');
+  return;
+ }
+ const body=[];let lastSynth='';
+ sonicEvents.forEach((ev,i)=>{
+  body.push('    # '+String(i+1).padStart(4,'0')+' '+ev.glyph+' x='+ev.x+' y='+ev.y);
+  if(ev.synth!==lastSynth){body.push('    use_synth :'+ev.synth);lastSynth=ev.synth;}
+  body.push(playLine(ev));
+  if(i<sonicEvents.length-1)body.push('    sleep '+sonicEvents[i+1].sleep);
+ });
+ lastSynthInCode=lastSynth;
+ codeEl.value=head.concat([
+  'with_fx :reverb, room: '+settings.reverbRoom+', mix: '+settings.reverbMix+' do',
+  '  with_fx :echo, phase: '+settings.echoPhase+', decay: '+settings.echoDecay+', mix: '+settings.echoMix+' do'
+ ]).concat(body).concat(['  end','end','','# wybrzmiewa do końca']).join('\n');
+ codeEl.scrollTop=codeEl.scrollHeight;
+}
+// --- Parser kodu: czyta to, co użytkownik zmienił ręcznie ---
+function numParam(text,name){
+ const m=text.match(new RegExp(name+'\\s*:\\s*(-?[\\d.]+)'));
+ return m?parseFloat(m[1]):null;
+}
+function parseCode(text){
+ const parsed={found:false,fx:{},events:[],lastSynth:'',template:null};
+ let currentSynth=settings.synth,nextSleep=0,pending=null;
+ const letterBase={C:0,D:2,E:4,F:5,G:7,A:9,B:11};
+ text.split('\n').forEach(raw=>{
+  const line=raw.trim();
+  let m=line.match(/^#\s*\d+\s+(\S+)\s+x=(\d+)\s+y=(\d+)/);
+  if(m){pending={glyph:m[1],x:+m[2],y:+m[3]};return;}
+  if(!line||line.charAt(0)==='#')return;
+  m=line.match(/^use_bpm\s+([\d.]+)/);
+  if(m){parsed.fx.bpm=clamp(parseFloat(m[1]),20,300);parsed.found=true;return;}
+  m=line.match(/^use_synth\s+:?(\w+)/);
+  if(m){currentSynth=m[1];parsed.lastSynth=m[1];parsed.found=true;return;}
+  if(/^with_fx\s+:reverb\b/.test(line)){
+   const room=numParam(line,'room'),mix=numParam(line,'mix');
+   if(room!=null)parsed.fx.reverbRoom=clamp(room,0,1);
+   if(mix!=null)parsed.fx.reverbMix=clamp(mix,0,1);
+   parsed.found=true;return;
+  }
+  if(/^with_fx\s+:echo\b/.test(line)){
+   const phase=numParam(line,'phase'),decay=numParam(line,'decay'),mix=numParam(line,'mix');
+   if(phase!=null)parsed.fx.echoPhase=clamp(phase,.01,4);
+   if(decay!=null)parsed.fx.echoDecay=clamp(decay,0,30);
+   if(mix!=null)parsed.fx.echoMix=clamp(mix,0,1);
+   parsed.found=true;return;
+  }
+  m=line.match(/^sleep\s+([\d.]+)/);
+  if(m){nextSleep=clamp(parseFloat(m[1]),0,16);return;}
+  m=line.match(/^play\s+:?([A-G][sb]?-?\d+|\d+(?:\.\d+)?)\b(.*)$/);
+  if(m){
+   let midi;
+   const note=m[1].match(/^([A-G])([sb]?)(-?\d+)$/);
+   if(note)midi=(parseInt(note[3],10)+1)*12+letterBase[note[1]]+(note[2]==='s'?1:note[2]==='b'?-1:0);
+   else midi=Math.round(parseFloat(m[1]));
+   const rest=m[2]||'';
+   const amp=numParam(rest,'amp'),pan=numParam(rest,'pan'),
+    attack=numParam(rest,'attack'),release=numParam(rest,'release'),cutoff=numParam(rest,'cutoff');
+   const ev={
+    midi:clamp(midi,12,120),
+    pan:pan==null?0:clamp(pan,-1,1),
+    amp:amp==null?settings.amp:clamp(amp,0,2),
+    attack:attack==null?settings.attack:clamp(attack,0,4),
+    release:release==null?settings.release:clamp(release,.05,20),
+    cutoff:cutoff==null?settings.cutoff:clamp(Math.round(cutoff),0,140),
+    synth:currentSynth,sleep:nextSleep,
+    x:pending?pending.x:0,y:pending?pending.y:0,
+    glyph:pending?pending.glyph:glyphs[parsed.events.length%glyphs.length]
+   };
+   parsed.events.push(ev);
+   parsed.template={amp:ev.amp,attack:ev.attack,release:ev.release,cutoff:ev.cutoff,synth:ev.synth};
+   nextSleep=0;pending=null;parsed.found=true;
+  }
+ });
+ if(!parsed.template&&parsed.lastSynth)parsed.template={synth:parsed.lastSynth};
+ return parsed;
+}
+// ZAPISZ: wartości z kodu stają się ustawieniami kolejnych kliknięć.
+// Szablon bierze się z ostatniej nuty (amp/release/cutoff/attack/synth),
+// echo/reverb/bpm z linii with_fx i use_bpm.
+function applyCode(){
+ const parsed=parseCode(codeEl.value);
+ if(!parsed.found){
+  status.textContent='BŁĄD / NIE ROZPOZNANO KODU — SPRAWDŹ play / use_synth / with_fx';
+  return false;
+ }
+ settings=Object.assign({},settings,parsed.fx,parsed.template||{});
+ sonicEvents=parsed.events;
+ lastSynthInCode=parsed.lastSynth||(sonicEvents.length?sonicEvents[sonicEvents.length-1].synth:'');
+ settingsLocked=true;codeManual=true;codeDirty=false;
+ lastSonicTime=performance.now();
+ setDirtyLabel('ZAPISANO');
+ updateCodeCount();
+ initAudio();applyFx();
+ status.textContent='ZAPISANO / :'+settings.synth+' amp '+settings.amp+' release '+settings.release+
+  ' cutoff '+settings.cutoff+' attack '+settings.attack+' — KLIKNIJ PŁÓTNO';
+ return true;
+}
+codeEl.addEventListener('input',()=>{
+ if(!codeDirty){codeDirty=true;setDirtyLabel('● NIEZAPISANE ZMIANY');}
+});
+codeEl.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();applyCode();}
+});
+root.querySelector('#rm-save').addEventListener('click',applyCode);
+
+function add(x,y){
+ const index=events%glyphs.length;
+ marks.push({x,y,index,angle:(Math.random()-.5)*.3});
+ if(marks.length>70)marks.shift();
+ events++;
+ phrase=(phrase+1)%lines.length;
+ const eff=effectiveSettings(index);
+ eff.pan=+(x/W*2-1).toFixed(2);
+ sound(eff,y);
+ recordSonic(x,y,index,eff);
+ damage(x,y);
+ update();
+}
+function damage(x,y){
+ const n=Math.floor(2+level*13);
+ for(let i=0;i<n;i++){
+  operations.push({
+   x:x+(Math.random()-.5)*W*.5,
+   y:y+(Math.random()-.5)*H*.5,
+   width:8+Math.random()*(20+level*W*.35),
+   height:1+Math.random()*(3+level*35),
+   offset:(Math.random()-.5)*W*level*.8,
+   type:Math.floor(Math.random()*5)
+  });
+ }
+ if(operations.length>180)operations.splice(0,operations.length-180);
+}
+function update(){
+ counter.textContent=String(events).padStart(4,'0');
+ status.textContent=lines[phrase]+' / OPERACJE: '+operations.length+
+  (lastFreq?' / '+Math.round(lastFreq)+' Hz':'')+
+  (settingsLocked?' / :'+settings.synth+' amp '+settings.amp+' release '+settings.release:'')+
+  (codeDirty?' / NIEZAPISANE ZMIANY — KLIKNIJ ZAPISZ USTAWIENIA':'');
+}
+function pointer(e){
+ e.preventDefault();
+ const r=canvas.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+ let found=null;
+ for(const m of marks){if(Math.hypot(x-m.x,y-m.y)<24){found=m;break;}}
+ if(found){
+  const eff=effectiveSettings(found.index);
+  eff.pan=+(x/W*2-1).toFixed(2);
+  sound(eff,y);recordSonic(x,y,found.index,eff);damage(x,y);events++;phrase=(phrase+1)%lines.length;update();
+ }else add(x,y);
+}
+canvas.addEventListener('pointerdown',pointer);
+root.querySelector('#rm-new').addEventListener('click',()=>add(W*(.15+Math.random()*.7),H*(.15+Math.random()*.7)));
+root.querySelector('#rm-mute').addEventListener('click',e=>{
+ muted=!muted;e.target.textContent='DŹWIĘK '+(muted?'OFF':'ON');
+ if(!muted)initAudio();
+});
+root.querySelector('#rm-reset').addEventListener('click',()=>{
+ marks=[];operations=[];events=0;phrase=0;lastFreq=0;
+ sonicEvents=[];lastSonicTime=0;
+ settings=Object.assign({},defaultSettings);
+ settingsLocked=false;codeManual=false;codeDirty=false;
+ setDirtyLabel('KOD Z KLIKNIĘĆ');
+ renderCode();update();
+});
+power.addEventListener('input',()=>{
+ level=Number(power.value)/100;value.textContent=power.value+'%';
+});
+power.addEventListener('change',()=>{
+ if(settingsLocked)status.textContent='DESTRUKCJA '+power.value+'% / OBRAZ — DŹWIĘK Z ZAPISANEGO KODU';
+});
+
+function base(){
+ bctx.fillStyle='#fff';bctx.fillRect(0,0,W,H);
+ bctx.strokeStyle='#000';bctx.fillStyle='#000';
+ bctx.lineWidth=1;
+ const middle=H*.5;
+ for(let i=-8;i<=8;i++){
+  const y=middle+i*14;
+  bctx.beginPath();bctx.moveTo(0,y);bctx.lineTo(W,y);bctx.stroke();
+ }
+ bctx.beginPath();bctx.arc(W*.5,middle,Math.min(W,H)*.27,0,Math.PI*2);bctx.stroke();
+ marks.forEach((m,j)=>{
+  bctx.save();bctx.translate(m.x,m.y);bctx.rotate(m.angle);
+  bctx.font=(19+(j%3)*5)+'px monospace';bctx.textAlign='center';bctx.textBaseline='middle';
+  bctx.fillText(glyphs[m.index],0,0);
+  if(j%3===0){bctx.beginPath();bctx.arc(0,0,20+j%5*5,0,Math.PI*2);bctx.stroke();}
+  bctx.restore();
+ });
+ bctx.font='12px monospace';bctx.textAlign='left';
+ bctx.fillText(lines[phrase],12,H-15);
+}
+function corrupt(){
+ ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);
+ ctx.drawImage(buffer,0,0,W,H);
+ if(level<=0)return;
+
+ // Powielanie, przesuwanie i usuwanie pasów danych.
+ const snapshot=document.createElement('canvas');
+ snapshot.width=W;snapshot.height=H;
+ const sc=snapshot.getContext('2d');
+ sc.drawImage(buffer,0,0);
+ for(const op of operations){
+  const x=Math.max(0,Math.min(W-1,Math.floor(op.x)));
+  const y=Math.max(0,Math.min(H-1,Math.floor(op.y)));
+  const ww=Math.max(1,Math.min(W-x,Math.floor(op.width)));
+  const hh=Math.max(1,Math.min(H-y,Math.floor(op.height)));
+  if(op.type===0){
+   ctx.fillStyle='#fff';ctx.fillRect(x,y,ww,hh);
+  }else if(op.type===1){
+   ctx.fillStyle='#000';ctx.fillRect(x,y,ww,hh);
+  }else if(op.type===2){
+   ctx.drawImage(snapshot,x,y,ww,hh,Math.max(0,Math.min(W-ww,x+op.offset)),y,ww,hh);
+  }else if(op.type===3){
+   ctx.save();ctx.translate(x+ww,y);ctx.scale(-1,1);
+   ctx.drawImage(snapshot,x,y,ww,hh,0,0,ww,hh);
+   ctx.restore();
+  }else{
+   // Pikselizacja fragmentu.
+   const smallW=Math.max(1,Math.floor(ww/7));
+   const smallH=Math.max(1,Math.floor(hh/4));
+   const mini=document.createElement('canvas');
+   mini.width=smallW;mini.height=smallH;
+   mini.getContext('2d').drawImage(snapshot,x,y,ww,hh,0,0,smallW,smallH);
+   ctx.imageSmoothingEnabled=false;
+   ctx.drawImage(mini,0,0,smallW,smallH,x,y,ww,hh);
+   ctx.imageSmoothingEnabled=true;
+  }
+ }
+}
+function draw(){
+ animation++;
+ base();corrupt();
+ requestAnimationFrame(draw);
+}
+// RUN: gra to, co jest w edytorze. Niezapisane zmiany zapisuje najpierw,
+// więc edycja wartości słychać od razu, nutę po nucie, z panoramą
+// i odstępami sleep przeskalowanymi przez bpm.
+root.querySelector('#rm-run').addEventListener('click',e=>{
+ if(replaying){
+  activeOscs.forEach(o=>{try{o.stop()}catch(_){}});
+  activeOscs=[];replaying=false;e.target.textContent='▶ RUN';
+  status.textContent='RUN / STOP';return;
+ }
+ if(codeDirty&&!applyCode())return;
+ if(!sonicEvents.length){status.textContent='RUN / BRAK NUT — KLIKNIJ PŁÓTNO';return;}
+ if(muted){status.textContent='RUN / DŹWIĘK OFF';return;}
+ initAudio();if(!audio)return;
+ applyFx();
+ replaying=true;e.target.textContent='■ STOP';
+ status.textContent='RUN / '+sonicEvents.length+' NUT';
+ let t=audio.currentTime+.05;
+ sonicEvents.forEach((ev,i)=>{
+  if(i>0)t+=Math.min(4,ev.sleep*60/Math.max(20,settings.bpm));
+  const freq=440*Math.pow(2,(ev.midi-69)/12);
+  voice(freq,t,ev.release,ev.amp*.14,synthType(ev.synth),ev.pan,ev.attack,ev.cutoff);
+  voice(freq*2,t+.03,ev.release*.8,ev.amp*.045,'sine',ev.pan,ev.attack,ev.cutoff);
+ });
+ const total=(t-audio.currentTime)*1000+500;
+ setTimeout(()=>{if(replaying){replaying=false;root.querySelector('#rm-run').textContent='▶ RUN';}},total);
+});
+root.querySelector('#rm-copy').addEventListener('click',async()=>{
+ try{
+  await navigator.clipboard.writeText(codeEl.value);
+  status.textContent='KOD SKOPIOWANY / WKLEJ DO SONIC PI I RUN';
+ }catch(_){
+  codeEl.focus();codeEl.select();document.execCommand('copy');
+  status.textContent='KOD SKOPIOWANY / WKLEJ DO SONIC PI I RUN';
+ }
+});
+root.querySelector('#rm-download').addEventListener('click',()=>{
+ const blob=new Blob([codeEl.value],{type:'text/plain'});
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(blob);
+ a.download='lustro-sonic-pi.rb';a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+ status.textContent='POBRANO / lustro-sonic-pi.rb';
+});
+renderCode();update();requestAnimationFrame(draw);
+})();
+</script>
+</div>
+</body>
+</html>
